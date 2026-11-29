@@ -1,5 +1,8 @@
-from sqlalchemy import Column, Integer, String
+from datetime import datetime, timezone
+from sqlalchemy import Column, Integer, String, Date, DateTime, Boolean, ForeignKey
+from sqlalchemy.orm import relationship
 from app.database import Base
+
 
 class User(Base):
     __tablename__ = "users"
@@ -10,3 +13,65 @@ class User(Base):
     name = Column(String, nullable=False)
     avatar_url = Column(String, nullable=True)
     role = Column(String, default="member", nullable=False)
+
+
+class Project(Base):
+    __tablename__ = "projects"
+
+    project_id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, nullable=False)
+    key = Column(String, unique=True, nullable=False)
+    description = Column(String, nullable=True)
+    user_id = Column(Integer, ForeignKey("users.user_id"), nullable=False)
+
+
+class BoardColumn(Base):
+    __tablename__ = "board_columns"
+
+    column_id = Column(Integer, primary_key=True, index=True)
+    project_id = Column(Integer, ForeignKey("projects.project_id"), nullable=False)
+    name = Column(String, nullable=False)  
+    position = Column(Integer, default=0, nullable=False)
+    wip_limit = Column(Integer, nullable=True)
+
+
+class Task(Base):
+    __tablename__ = "tasks"
+
+    task_id = Column(Integer, primary_key=True, index=True)
+    project_id = Column(Integer, ForeignKey("projects.project_id"), nullable=False)
+    sprint_id = Column(Integer, nullable=True)
+    epic_id = Column(Integer, nullable=True)
+    column_id = Column(Integer, ForeignKey("board_columns.column_id"), nullable=True)
+    parent_task_id = Column(Integer, ForeignKey("tasks.task_id"), nullable=True)
+
+    title = Column(String, nullable=False)
+    description = Column(String, nullable=True)
+    user_id = Column(Integer, ForeignKey("users.user_id"), nullable=True)  
+    priority = Column(String, default="medium", nullable=True)
+    story_points = Column(Integer, nullable=True)
+
+    start_date = Column(Date, nullable=True)   
+    due_date = Column(Date, nullable=True)     
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    labels = Column(String, nullable=True)
+    position = Column(Integer, default=0, nullable=False)
+
+    column = relationship("BoardColumn")
+
+
+class AiMessage(Base):
+    __tablename__ = "ai_messages"
+
+    ai_message_id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.user_id"), nullable=False)
+    project_id = Column(Integer, ForeignKey("projects.project_id"), nullable=True)
+    task_id = Column(Integer, ForeignKey("tasks.task_id"), nullable=True)
+    role = Column(String, nullable=False)        
+    content = Column(String, nullable=False)
+    action_type = Column(String, nullable=True)
+    applied = Column(Boolean, default=False, nullable=False)
+    feedback = Column(String, nullable=True)     
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
