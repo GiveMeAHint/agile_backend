@@ -22,6 +22,8 @@ class Project(Base):
     name = Column(String, nullable=False)
     key = Column(String, unique=True, nullable=False)
     description = Column(String, nullable=True)
+    is_favorite = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
     user_id = Column(Integer, ForeignKey("users.user_id"), nullable=False)
 
 
@@ -30,7 +32,7 @@ class BoardColumn(Base):
 
     column_id = Column(Integer, primary_key=True, index=True)
     project_id = Column(Integer, ForeignKey("projects.project_id"), nullable=False)
-    name = Column(String, nullable=False)  
+    name = Column(String, nullable=False)
     position = Column(Integer, default=0, nullable=False)
     wip_limit = Column(Integer, nullable=True)
 
@@ -47,12 +49,12 @@ class Task(Base):
 
     title = Column(String, nullable=False)
     description = Column(String, nullable=True)
-    user_id = Column(Integer, ForeignKey("users.user_id"), nullable=True)  
-    priority = Column(String, default="medium", nullable=True)
+    user_id = Column(Integer, ForeignKey("users.user_id"), nullable=True)
+    priority = Column(String, default="Medium", nullable=True)
     story_points = Column(Integer, nullable=True)
 
-    start_date = Column(Date, nullable=True)   
-    due_date = Column(Date, nullable=True)     
+    start_date = Column(Date, nullable=True)
+    due_date = Column(Date, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
 
     labels = Column(String, nullable=True)
@@ -68,10 +70,11 @@ class AiMessage(Base):
     user_id = Column(Integer, ForeignKey("users.user_id"), nullable=False)
     project_id = Column(Integer, ForeignKey("projects.project_id"), nullable=True)
     task_id = Column(Integer, ForeignKey("tasks.task_id"), nullable=True)
-    role = Column(String, nullable=False)        
+    role = Column(String, nullable=False)
     content = Column(String, nullable=False)
     action_type = Column(String, nullable=True)
     applied = Column(Boolean, default=False, nullable=False)
-    feedback = Column(String, nullable=True)     
+    feedback = Column(String, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
 
