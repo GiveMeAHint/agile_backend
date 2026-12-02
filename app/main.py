@@ -61,17 +61,25 @@ def seed_test_data():
 
         t1 = Task(
             project_id=project.project_id,
+            sprint_id=1,
             column_id=col_progress.column_id,
             title="Сделать авторизацию",
+            description="Реализовать JWT и проверку прав",
             user_id=user.user_id,
+            priority="High",
+            story_points=5,
             start_date=date.today(),
             due_date=date.today() + timedelta(days=5),
         )
         t2 = Task(
             project_id=project.project_id,
+            sprint_id=1,
             column_id=col_todo.column_id,
             title="Сверстать экран таймлайна",
+            description="Подключить диаграмму Ганта и Календарь",
             user_id=user.user_id,
+            priority="Medium",
+            story_points=3,
             start_date=None,
             due_date=date.today() + timedelta(days=10),
         )
@@ -143,6 +151,55 @@ class ProjectResponse(BaseModel):
     memberCount: int
 
 
+class TaskCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1)
+    description: Optional[str] = ""
+    status: Optional[str] = "todo"
+    priority: Optional[str] = "Medium"
+    story_points: Optional[int] = 0
+    points: Optional[int] = None
+    due_date: Optional[date] = None
+    start_date: Optional[date] = None
+    user_id: Optional[int] = None
+    sprint_id: Optional[int] = 1
+    project_id: Optional[int] = None
+
+
+class TaskUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    status: Optional[str] = None
+    priority: Optional[str] = None
+    story_points: Optional[int] = None
+    points: Optional[int] = None
+    due_date: Optional[date] = None
+    start_date: Optional[date] = None
+    user_id: Optional[int] = None
+    sprint_id: Optional[int] = None
+
+
+class TaskBulkCreateRequest(BaseModel):
+    tasks: list[TaskCreateRequest]
+    project_id: Optional[int] = None
+
+
+class TaskResponse(BaseModel):
+    id: int
+    task_id: int
+    project_id: int
+    title: str
+    description: str
+    status: str
+    priority: str
+    story_points: int
+    points: int
+    start_date: Optional[date] = None
+    due_date: Optional[date] = None
+    user_id: Optional[int] = None
+    sprint_id: int
+    sprintId: int
+
+
 class TimelineTaskResponse(BaseModel):
     task_id: int
     title: str
@@ -150,6 +207,12 @@ class TimelineTaskResponse(BaseModel):
     end_date: Optional[date] = None
     assignee_id: Optional[int] = None
     status: str
+
+
+class DecomposeRequest(BaseModel):
+    prompt: str = Field(..., min_length=1)
+    context_task_id: Optional[int] = None
+    project_id: Optional[int] = None
 
 
 class FeedbackRequest(BaseModel):
@@ -172,6 +235,75 @@ def _format_project(project: Project, db: Session) -> ProjectResponse:
     )
 
 
+def _format_task(task: Task) -> TaskResponse:
+    status_name = task.column.name if task.column else "todo"
+    sp = task.story_points or 0
+    sprint = task.sprint_id or 1
+    return TaskResponse(
+        id=task.task_id,
+        task_id=task.task_id,
+        project_id=task.project_id,
+        title=task.title,
+        description=task.description or "",
+        status=status_name,
+        priority=task.priority or "Medium",
+        story_points=sp,
+        points=sp,
+        start_date=task.start_date,
+        due_date=task.due_date,
+        user_id=task.user_id,
+        sprint_id=sprint,
+        sprintId=sprint
+    )
+
+
+def _get_or_create_column(db: Session, project_id: int, status_name: str) -> BoardColumn:
+    col = db.query(BoardColumn).filter(
+        BoardColumn.project_id == project_id,
+        BoardColumn.name == status_name
+    ).first()
+    if not col:
+        col = BoardColumn(project_id=project_id, name=status_name, position=1)
+        db.add(col)
+        db.commit()
+        db.refresh(col)
+    return col
+
+
+def _resolve_project_id(db: Session, user: User, explicit_project_id: Optional[int] = None) -> int:
+    if explicit_project_id:
+        project = db.query(Project).filter(Project.project_id == explicit_project_id).first()
+        if not project:
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        return project.project_id
+
+    project = db.query(Project).filter(Project.user_id == user.user_id).first()
+    if not project:
+        project = db.query(Project).first()
+    if not project:
+        project, _ = _create_default_project_for_user(db, user)
+    return project.project_id
+
+
+def _create_task_in_db(db: Session, project_id: int, data: TaskCreateRequest, default_user_id: int) -> Task:
+    col = _get_or_create_column(db, project_id, data.status or "todo")
+    sp = data.story_points if data.story_points is not None else (data.points or 0)
+    task = Task(
+        project_id=project_id,
+        column_id=col.column_id,
+        title=data.title.strip(),
+        description=(data.description or "").strip(),
+        priority=data.priority or "Medium",
+        story_points=sp,
+        start_date=data.start_date,
+        due_date=data.due_date,
+        user_id=data.user_id if data.user_id is not None else default_user_id,
+        sprint_id=data.sprint_id or 1
+    )
+    db.add(task)
+    db.commit()
+    db.refresh(task)
+    return task
 # API авторизация
 @app.post("/api/auth/register", status_code=status.HTTP_201_CREATED, tags=["Auth"])
 def register(data: RegisterRequest, db: Session = Depends(get_db)):
@@ -206,6 +338,7 @@ def login(data: LoginRequest, db: Session = Depends(get_db)):
 @app.get("/api/users/me", tags=["Users"])
 def get_me(current_user: User = Depends(get_current_user)):
     return {
+        "id": current_user.user_id,
         "user_id": current_user.user_id,
         "email": current_user.email,
         "name": current_user.name,
@@ -259,6 +392,104 @@ def create_project(
     return _format_project(project, db)
 
 
+# API задачи и доска
+@app.get("/api/projects/{project_id}/tasks", response_model=list[TaskResponse], tags=["Tasks"])
+def get_project_tasks(
+    project_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    project = db.query(Project).filter(Project.project_id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Проект не найден")
+
+    tasks = db.query(Task).filter(Task.project_id == project_id).all()
+    return [_format_task(t) for t in tasks]
+
+
+@app.post("/api/projects/{project_id}/tasks", response_model=TaskResponse, status_code=status.HTTP_201_CREATED, tags=["Tasks"])
+def create_project_task(
+    project_id: int,
+    data: TaskCreateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    pid = _resolve_project_id(db, current_user, project_id)
+    task = _create_task_in_db(db, pid, data, current_user.user_id)
+    return _format_task(task)
+
+
+@app.get("/api/tasks", response_model=list[TaskResponse], tags=["Tasks"])
+def get_all_user_tasks(
+    project_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    pid = _resolve_project_id(db, current_user, project_id)
+    tasks = db.query(Task).filter(Task.project_id == pid).all()
+    return [_format_task(t) for t in tasks]
+
+
+@app.post("/api/tasks", response_model=TaskResponse, status_code=status.HTTP_201_CREATED, tags=["Tasks"])
+def create_task_direct(
+    data: TaskCreateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    pid = _resolve_project_id(db, current_user, data.project_id)
+    task = _create_task_in_db(db, pid, data, current_user.user_id)
+    return _format_task(task)
+
+
+@app.post("/api/tasks/bulk", response_model=list[TaskResponse], status_code=status.HTTP_201_CREATED, tags=["Tasks"])
+def create_tasks_bulk(
+    data: TaskBulkCreateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    pid = _resolve_project_id(db, current_user, data.project_id)
+    created = [_create_task_in_db(db, pid, item, current_user.user_id) for item in data.tasks]
+    return [_format_task(t) for t in created]
+
+
+@app.patch("/api/tasks/{task_id}", response_model=TaskResponse, tags=["Tasks"])
+def update_task(
+    task_id: int,
+    data: TaskUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    task = db.query(Task).filter(Task.task_id == task_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="Задача не найдена")
+
+    if data.title is not None:
+        task.title = data.title.strip()
+    if data.description is not None:
+        task.description = data.description
+    if data.status is not None:
+        col = _get_or_create_column(db, task.project_id, data.status)
+        task.column_id = col.column_id
+    if data.priority is not None:
+        task.priority = data.priority
+    if data.story_points is not None:
+        task.story_points = data.story_points
+    elif data.points is not None:
+        task.story_points = data.points
+    if data.due_date is not None:
+        task.due_date = data.due_date
+    if data.start_date is not None:
+        task.start_date = data.start_date
+    if data.user_id is not None:
+        task.user_id = data.user_id
+    if data.sprint_id is not None:
+        task.sprint_id = data.sprint_id
+
+    db.commit()
+    db.refresh(task)
+    return _format_task(task)
+
+
 # API диаграмма Ганта и календарь
 @app.get("/api/projects/{project_id}/timeline", response_model=list[TimelineTaskResponse], tags=["Timeline"])
 def get_project_timeline(
@@ -288,8 +519,74 @@ def get_project_timeline(
         )
     return result
 
+# API ИИ-ассистент и фидбек
+@app.post("/api/assistant/decompose", tags=["AI Assistant"])
+def decompose_task(
+    data: DecomposeRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    context_task = None
+    if data.context_task_id:
+        context_task = db.query(Task).filter(Task.task_id == data.context_task_id).first()
 
-# API фидбек ИИ
+    pid = context_task.project_id if context_task else _resolve_project_id(db, current_user, data.project_id)
+    base_title = context_task.title if context_task else data.prompt.strip()
+
+    user_msg = AiMessage(
+        user_id=current_user.user_id,
+        project_id=pid,
+        task_id=context_task.task_id if context_task else None,
+        role="user",
+        content=data.prompt.strip(),
+        action_type="decompose"
+    )
+    db.add(user_msg)
+
+    subtasks_list = [
+        {
+            "title": f"Проанализировать требования: {base_title}",
+            "description": "Определить критерии готовности и необходимые данные",
+            "status": "todo",
+            "priority": "High",
+            "story_points": 2
+        },
+        {
+            "title": f"Реализовать основной функционал: {base_title}",
+            "description": "Написать код и связать компоненты",
+            "status": "todo",
+            "priority": "Medium",
+            "story_points": 3
+        },
+        {
+            "title": f"Протестировать и проверить: {base_title}",
+            "description": "Проверить граничные случаи и провести ревью",
+            "status": "todo",
+            "priority": "Medium",
+            "story_points": 2
+        }
+    ]
+
+    assistant_text = f"Вот предложенные подзадачи для «{base_title}». Выберите нужные и нажмите «Применить»:"
+    ai_msg = AiMessage(
+        user_id=current_user.user_id,
+        project_id=pid,
+        task_id=context_task.task_id if context_task else None,
+        role="assistant",
+        content=assistant_text,
+        action_type="decompose"
+    )
+    db.add(ai_msg)
+    db.commit()
+    db.refresh(ai_msg)
+
+    return {
+        "message_id": ai_msg.ai_message_id,
+        "message": assistant_text,
+        "subtasks": subtasks_list
+    }
+
+
 @app.post("/api/assistant/feedback", tags=["AI Assistant"])
 def submit_ai_feedback(
     data: FeedbackRequest,
