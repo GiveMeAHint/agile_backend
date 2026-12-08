@@ -3,7 +3,6 @@ from sqlalchemy import Column, Integer, String, Date, DateTime, Boolean, Foreign
 from sqlalchemy.orm import relationship
 from app.database import Base
 
-
 class User(Base):
     __tablename__ = "users"
 
@@ -13,7 +12,6 @@ class User(Base):
     name = Column(String, nullable=False)
     avatar_url = Column(String, nullable=True)
     role = Column(String, default="member", nullable=False)
-
 
 class Project(Base):
     __tablename__ = "projects"
@@ -26,7 +24,6 @@ class Project(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
     user_id = Column(Integer, ForeignKey("users.user_id"), nullable=False)
 
-
 class BoardColumn(Base):
     __tablename__ = "board_columns"
 
@@ -35,7 +32,6 @@ class BoardColumn(Base):
     name = Column(String, nullable=False)
     position = Column(Integer, default=0, nullable=False)
     wip_limit = Column(Integer, nullable=True)
-
 
 class Task(Base):
     __tablename__ = "tasks"
@@ -50,7 +46,8 @@ class Task(Base):
     title = Column(String, nullable=False)
     description = Column(String, nullable=True)
     user_id = Column(Integer, ForeignKey("users.user_id"), nullable=True)
-    priority = Column(String, default="Medium", nullable=True)
+    assignee = Column(String, default="АК", nullable=True)
+    priority = Column(String, default="Средний", nullable=True)
     story_points = Column(Integer, nullable=True)
 
     start_date = Column(Date, nullable=True)
@@ -61,7 +58,19 @@ class Task(Base):
     position = Column(Integer, default=0, nullable=False)
 
     column = relationship("BoardColumn")
+    comments = relationship("Comment", back_populates="task", cascade="all, delete-orphan")
 
+class Comment(Base):
+    __tablename__ = "comments"
+
+    comment_id = Column(Integer, primary_key=True, index=True)
+    task_id = Column(Integer, ForeignKey("tasks.task_id"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.user_id"), nullable=False)
+    author = Column(String, nullable=False)
+    text = Column(String, nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    task = relationship("Task", back_populates="comments")
 
 class AiMessage(Base):
     __tablename__ = "ai_messages"
@@ -76,5 +85,3 @@ class AiMessage(Base):
     applied = Column(Boolean, default=False, nullable=False)
     feedback = Column(String, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
-
-
