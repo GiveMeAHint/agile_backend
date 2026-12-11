@@ -11,6 +11,8 @@ from sqlalchemy.orm import Session
 from app.database import engine, Base, get_db, SessionLocal
 from app.models import User, Project, BoardColumn, Task, Comment, AiMessage
 from app.security import hash_password, verify_password, create_access_token, get_current_user
+from app.ai_service import decompose_with_gigachat
+
 
 Base.metadata.create_all(bind=engine)
 
@@ -586,7 +588,11 @@ def decompose_task(
         context_task = db.query(Task).filter(Task.task_id == data.context_task_id).first()
 
     pid = context_task.project_id if context_task else _resolve_project_id(db, current_user, data.project_id)
-    base_title = context_task.title if context_task else data.prompt.strip()
+    project = db.query(Project).filter(Project.project_id == pid).first()
+
+    project_context = f"Проект: {project.name}. {project.description or ''}" if project else ""
+    task_title = context_task.title if context_task else data.prompt.strip()
+    task_desc = context_task.description if context_task else data.prompt.strip()
 
     user_msg = AiMessage(
         user_id=current_user.user_id,
@@ -598,31 +604,16 @@ def decompose_task(
     )
     db.add(user_msg)
 
-    subtasks_list = [
-        {
-            "title": f"Проанализировать требования: {base_title}",
-            "description": "Определить критерии готовности и необходимые данные",
-            "status": "todo",
-            "priority": "Высокий",
-            "story_points": 2
-        },
-        {
-            "title": f"Реализовать основной функционал: {base_title}",
-            "description": "Написать код и связать компоненты",
-            "status": "todo",
-            "priority": "Средний",
-            "story_points": 3
-        },
-        {
-            "title": f"Протестировать и проверить: {base_title}",
-            "description": "Проверить граничные случаи и провести ревью",
-            "status": "todo",
-            "priority": "Средний",
-            "story_points": 2
-        }
-    ]
+    try:
+        assistant_text, subtasks_list = decompose_with_gigachat(
+            project_context=project_context,
+            task_title=task_title,
+            task_description=task_desc
+        )
+    except Exception as exc:
+        assistant_text = f"Не удалось получить ответ от GigaChat: {exc}"
+        subtasks_list = []
 
-    assistant_text = f"Вот предложенные подзадачи для «{base_title}». Выберите нужные и нажмите «Применить»:"
     ai_msg = AiMessage(
         user_id=current_user.user_id,
         project_id=pid,
@@ -663,3 +654,4 @@ def submit_ai_feedback(
         "feedback": message.feedback,
         "status": "saved"
     }
+
