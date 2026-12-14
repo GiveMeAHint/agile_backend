@@ -40,26 +40,83 @@ DECOMPOSE_PROMPT_TEMPLATE = """Ты опытный технический лид
   ]
 }}"""
 
-def decompose_with_gigachat(
-    project_context: str,
-    task_title: str,
-    task_description: str,
-    task_constraints: str = "Нет"
-) -> tuple[str, list[dict]]:
+DEPENDENCIES_PROMPT_TEMPLATE = """Ты менеджер проектов, эксперт по Critical Path Method (CPM) и управлению зависимостями.
+
+КОНТЕКСТ ПРОЕКТА:
+{project_context}
+
+СПИСОК ЗАДАЧ ДЛЯ АНАЛИЗА:
+{tasks_list_json}
+
+ПРАВИЛА:
+1. Найди жесткие (Hard) и гибкие (Soft) зависимости между задачами.
+2. Определи критический путь (цепочку ID задач, которая определяет срок сдачи спринта).
+3. Выяви задачи, которые заблокированы (Blocked) и не могут начаться.
+4. Если данных недостаточно, верни пустой массив, не выдумывай.
+5. Отвечай только валидным JSON, без markdown-разметки (без ```json).
+
+ФОРМАТ ОТВЕТА (строго JSON):
+{{
+  "dependencies": [
+    {{
+      "blocker_task_id": 1,
+      "dependent_task_id": 2,
+      "type": "Hard",
+      "risk_level": "High"
+    }}
+  ],
+  "critical_path":,
+  "recommendations": ["Что нужно сделать, чтобы снять блокеры"]
+}}"""
+
+ASSIGN_PROMPT_TEMPLATE = """Ты опытный тимлид. Порекомендуй исполнителя для новой задачи.
+
+ЗАДАЧА:
+Название: {task_title}
+Описание: {task_description}
+
+ЗАГРУЗКА КОМАНДЫ (WIP):
+{team_workload_json}
+
+ПРАВИЛА:
+1. Выбери наименее загруженного участника команды с учётом его роли.
+2. Обоснуй выбор (1-2 предложения).
+3. Отвечай только валидным JSON, без markdown-разметки (без ```json).
+
+ФОРМАТ ОТВЕТА (строго JSON):
+{{
+  "recommended_user_id": 1,
+  "reason": "У него меньше всего задач в работе"
+}}"""
+
+
+RISKS_PROMPT_TEMPLATE = """Ты опытный Scrum-мастер. Проанализируй риски спринта.
+
+МЕТРИКИ КОМАНДЫ (просроченные задачи и перегрузы WIP > 3):
+{metrics_json}
+
+ПРАВИЛА:
+1. Сформулируй до 3 главных рисков для текущего спринта и предложи конкретный план действий для каждого.
+2. Если просрочек и перегрузов нет, укажи, что критических рисков не обнаружено.
+3. Отвечай только валидным JSON, без markdown-разметки (без ```json).
+
+ФОРМАТ ОТВЕТА (строго JSON):
+{{
+  "risks": [
+    {{
+      "description": "Описание риска",
+      "severity": "High",
+      "action": "План действий"
+    }}
+  ]
+}}"""
+
+def _call_gigachat_json(prompt_text: str) -> dict:
     if not GIGACHAT_CREDENTIALS:
         raise RuntimeError("Не задан GIGACHAT_CREDENTIALS в файле .env")
 
-    prompt_text = DECOMPOSE_PROMPT_TEMPLATE.format(
-        project_context=project_context or "Веб-сервис управления Agile-проектами",
-        task_title=task_title,
-        task_description=task_description or "Описание отсутствует",
-        task_constraints=task_constraints or "Нет"
-    )
-
     chat_payload = Chat(
-        messages=[
-            Messages(role=MessagesRole.USER, content=prompt_text)
-        ],
+        messages=[Messages(role=MessagesRole.USER, content=prompt_text)],
         model=GIGACHAT_MODEL,
         temperature=0.1,
     )
@@ -72,12 +129,25 @@ def decompose_with_gigachat(
         response = giga.chat(chat_payload)
         raw_content = response.choices[0].message.content.strip()
 
-    cleaned_json_str = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_content, flags=re.IGNORECASE).strip()
-    json_match = re.search(r"\{.*\}", cleaned_json_str, re.DOTALL)
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_content, flags=re.IGNORECASE).strip()
+    json_match = re.search(r"\{.*\}", cleaned, re.DOTALL)
     if not json_match:
         raise ValueError(f"GigaChat вернул невалидный JSON: {raw_content}")
 
-    parsed = json.loads(json_match.group(0))
+    return json.loads(json_match.group(0))
+def decompose_with_gigachat(
+    project_context: str,
+    task_title: str,
+    task_description: str,
+    task_constraints: str = "Нет"
+) -> tuple[str, list[dict]]:
+    prompt_text = DECOMPOSE_PROMPT_TEMPLATE.format(
+        project_context=project_context or "Веб-сервис управления Agile-проектами",
+        task_title=task_title,
+        task_description=task_description or "Описание отсутствует",
+        task_constraints=task_constraints or "Нет"
+    )
+    parsed = _call_gigachat_json(prompt_text)
     raw_subtasks = parsed.get("subtasks") or []
 
     subtasks_for_front = []
@@ -100,3 +170,101 @@ def decompose_with_gigachat(
         message = f"GigaChat разбил задачу «{task_title}» на {len(subtasks_for_front)} подзадач. Выберите нужные и нажмите «Применить»:"
 
     return message, subtasks_for_front
+
+def analyze_dependencies_with_gigachat(project_context: str, tasks_data: list[dict]) -> dict:
+    if not tasks_data:
+        return {
+            "dependencies": [],
+            "critical_path": [],
+            "recommendations": ["В выбранном спринте пока нет задач для анализа."],
+            "message": "В выбранном спринте пока нет задач для анализа зависимостей."
+        }
+
+    prompt_text = DEPENDENCIES_PROMPT_TEMPLATE.format(
+        project_context=project_context or "Agile-проект",
+        tasks_list_json=json.dumps(tasks_data, ensure_ascii=False)
+    )
+    try:
+        parsed = _call_gigachat_json(prompt_text)
+        deps = parsed.get("dependencies") or []
+        crit_path = parsed.get("critical_path") or []
+        recs = parsed.get("recommendations") or []
+
+        lines = ["Анализ зависимостей спринта завершен:"]
+        if deps:
+            for d in deps:
+                lines.append(f"• Задача #{d.get('dependent_task_id')} зависит от #{d.get('blocker_task_id')} ({d.get('type')}, риск: {d.get('risk_level')})")
+        else:
+            lines.append("• Жестких блокеров между задачами не выявлено.")
+        if crit_path:
+            lines.append(f"• Критический путь: {' -> '.join(map(str, crit_path))}")
+        for r in recs:
+            lines.append(f"• Рекомендация: {r}")
+
+        return {
+            "dependencies": deps,
+            "critical_path": crit_path,
+            "recommendations": recs,
+            "message": "\n".join(lines)
+        }
+    except Exception:
+        return {
+            "dependencies": [],
+            "critical_path": [],
+            "recommendations": ["Проверьте вручную задачи без движения."],
+            "message": "Не удалось проанализировать зависимости через GigaChat, проверьте вручную задачи без движения."
+        }
+
+
+
+def recommend_assignee_with_gigachat(task_title: str, task_description: str, team_workload: list[dict]) -> dict:
+    if not team_workload:
+        return {"recommended_user_id": None, "reason": "В системе нет доступных участников команды."}
+
+    prompt_text = ASSIGN_PROMPT_TEMPLATE.format(
+        task_title=task_title,
+        task_description=task_description or "Без описания",
+        team_workload_json=json.dumps(team_workload, ensure_ascii=False)
+    )
+    try:
+        parsed = _call_gigachat_json(prompt_text)
+        rec_id = parsed.get("recommended_user_id")
+        reason = parsed.get("reason") or "Оптимальное сочетание навыков и текущей загрузки."
+        return {
+            "recommended_user_id": int(rec_id) if rec_id is not None else team_workload[0]["user_id"],
+            "reason": reason
+        }
+    except Exception:
+        least_busy = sorted(team_workload, key=lambda u: u["wip_count"])[0]
+        return {
+            "recommended_user_id": least_busy["user_id"],
+            "reason": f"ИИ недоступен, но меньше всего задач в работе ({least_busy['wip_count']}) у {least_busy['name']}."
+        }
+
+
+def monitor_risks_with_gigachat(metrics: dict) -> dict:
+    prompt_text = RISKS_PROMPT_TEMPLATE.format(
+        metrics_json=json.dumps(metrics, ensure_ascii=False)
+    )
+    try:
+        parsed = _call_gigachat_json(prompt_text)
+        risks = parsed.get("risks") or []
+        if not risks:
+            msg = "Критических рисков в текущем спринте не обнаружено."
+        else:
+            lines = ["Обнаружены следующие риски спринта:"]
+            for idx, r in enumerate(risks, 1):
+                lines.append(f"{idx}. [{r.get('severity', 'Medium')}] {r.get('description')} -> План: {r.get('action')}")
+            msg = "\n".join(lines)
+        return {"risks": risks, "message": msg}
+    except Exception:
+        overdue = metrics.get("overdue_tasks", [])
+        overloaded = metrics.get("overloaded_users", [])
+        lines = ["Автоматический отчет по рискам спринта:"]
+        if overdue:
+            lines.append(f"• Просрочено задач: {len(overdue)} ({', '.join([t['title'] for t in overdue])}).")
+        if overloaded:
+            lines.append(f"• Перегруз участников (WIP > 3): {', '.join([u['name'] for u in overloaded])}.")
+        if not overdue and not overloaded:
+            lines.append("• Просроченных задач и перегрузов (WIP > 3) не выявлено.")
+        return {"risks": [], "message": "\n".join(lines)}

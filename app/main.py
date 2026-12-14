@@ -1,17 +1,25 @@
+import json
 import random
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from typing import Literal, Optional
 
-from fastapi import FastAPI, Depends, HTTPException, status
+from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.orm import Session
 
+
 from app.database import engine, Base, get_db, SessionLocal
 from app.models import User, Project, BoardColumn, Task, Comment, AiMessage
 from app.security import hash_password, verify_password, create_access_token, get_current_user
-from app.ai_service import decompose_with_gigachat
+from app.ai_service import (
+    decompose_with_gigachat,
+    analyze_dependencies_with_gigachat,
+    recommend_assignee_with_gigachat,
+    monitor_risks_with_gigachat,
+)
+
 
 
 Base.metadata.create_all(bind=engine)
@@ -83,8 +91,8 @@ def seed_test_data():
             assignee="АК",
             priority="Высокий",
             story_points=5,
-            start_date=date.today(),
-            due_date=date.today() + timedelta(days=5),
+            start_date=date(2026, 12, 20),
+            due_date=date(2026, 12, 22),
         )
         t2 = Task(
             project_id=project.project_id,
@@ -96,8 +104,8 @@ def seed_test_data():
             assignee="МС",
             priority="Средний",
             story_points=3,
-            start_date=None,
-            due_date=date.today() + timedelta(days=10),
+            start_date=date(2026, 12, 21),
+            due_date=date(2026, 12, 24),
         )
         db.add_all([t1, t2])
         db.commit()
@@ -655,3 +663,144 @@ def submit_ai_feedback(
         "status": "saved"
     }
 
+# API модуль интеграций (базовая заглушка Jira/CSV/JSON)
+@app.post("/api/integrations/import", status_code=status.HTTP_200_OK, tags=["Integrations"])
+async def import_tasks_stub(
+    file: Optional[UploadFile] = File(None),
+    project_id: Optional[int] = Form(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    pid = _resolve_project_id(db, current_user, project_id)
+    filename = file.filename if file else "jira_export.json"
+    return {
+        "status": "ok",
+        "message": f"Модуль интеграций: файл '{filename}' успешно принят для проекта #{pid}",
+        "project_id": pid,
+        "imported_count": 0
+    }
+
+
+# API дополнительные алгоритмы ИИ
+class DependenciesRequest(BaseModel):
+    project_id: int
+    sprint_id: int
+
+class AssignRequest(BaseModel):
+    task_id: int
+
+class RisksRequest(BaseModel):
+    project_id: Optional[int] = None
+    sprint_id: Optional[int] = None
+
+@app.post("/api/assistant/dependencies", tags=["AI Assistant"])
+def find_task_dependencies(
+    data: DependenciesRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    project = db.query(Project).filter(Project.project_id == data.project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Проект не найден")
+
+    
+    sprint_tasks = db.query(Task).filter(
+        Task.project_id == data.project_id,
+        Task.sprint_id == data.sprint_id
+    ).all()
+
+    tasks_payload = [
+        {
+            "task_id": t.task_id,
+            "title": t.title,
+            "description": t.description or ""
+        }
+        for t in sprint_tasks
+    ]
+
+    project_context = f"Проект: {project.name}. {project.description or ''}"
+    return analyze_dependencies_with_gigachat(project_context, tasks_payload)
+
+@app.post("/api/assistant/assign", tags=["AI Assistant"])
+def recommend_task_assignee(
+    data: AssignRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    task = db.query(Task).filter(Task.task_id == data.task_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="Задача не найдена")
+
+    users = db.query(User).all()
+    team_workload = []
+    for u in users:
+        user_tasks = db.query(Task).filter(
+            Task.project_id == task.project_id,
+            Task.user_id == u.user_id
+        ).all()
+        wip_count = sum(1 for t in user_tasks if (t.column and t.column.name in ("todo", "inProgress", "review")))
+        team_workload.append({
+            "user_id": u.user_id,
+            "name": u.name,
+            "role": u.role,
+            "wip_count": wip_count
+        })
+
+
+    result = recommend_assignee_with_gigachat(
+        task_title=task.title,
+        task_description=task.description or "",
+        team_workload=team_workload
+    )
+    return {
+        "task_id": task.task_id,
+        "recommended_user_id": result["recommended_user_id"],
+        "reason": result["reason"]
+    }
+
+@app.post("/api/assistant/risks", tags=["AI Assistant"])
+def analyze_sprint_risks(
+    data: RisksRequest = RisksRequest(),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    pid = _resolve_project_id(db, current_user, data.project_id)
+    query = db.query(Task).filter(Task.project_id == pid)
+    if data.sprint_id is not None:
+        query = query.filter(Task.sprint_id == data.sprint_id)
+    tasks = query.all()
+
+    today = date.today()
+    overdue_tasks = []
+    user_wip_map = {}
+
+    for t in tasks:
+        col_name = t.column.name if t.column else "todo"
+        if col_name != "done":
+            if t.due_date and t.due_date < today:
+                overdue_tasks.append({
+                    "task_id": t.task_id,
+                    "title": t.title,
+                    "due_date": str(t.due_date),
+                    "status": col_name
+                })
+            if t.user_id:
+                user_wip_map[t.user_id] = user_wip_map.get(t.user_id, 0) + 1
+
+    overloaded_users = []
+    for uid, count in user_wip_map.items():
+        if count > 3:
+            u = db.query(User).filter(User.user_id == uid).first()
+            overloaded_users.append({
+                "user_id": uid,
+                "name": u.name if u else f"User #{uid}",
+                "wip_count": count
+            })
+
+    metrics = {
+        "project_id": pid,
+        "sprint_id": data.sprint_id,
+        "overdue_tasks": overdue_tasks,
+        "overloaded_users": overloaded_users
+    }
+    return monitor_risks_with_gigachat(metrics)
