@@ -65,7 +65,7 @@ DEPENDENCIES_PROMPT_TEMPLATE = """Ты менеджер проектов, экс
       "risk_level": "High"
     }}
   ],
-  "critical_path":,
+  "critical_path":[],
   "recommendations": ["Что нужно сделать, чтобы снять блокеры"]
 }}"""
 

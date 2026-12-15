@@ -703,7 +703,6 @@ def find_task_dependencies(
     if not project:
         raise HTTPException(status_code=404, detail="Проект не найден")
 
-    
     sprint_tasks = db.query(Task).filter(
         Task.project_id == data.project_id,
         Task.sprint_id == data.sprint_id
@@ -719,7 +718,20 @@ def find_task_dependencies(
     ]
 
     project_context = f"Проект: {project.name}. {project.description or ''}"
-    return analyze_dependencies_with_gigachat(project_context, tasks_payload)
+    res = analyze_dependencies_with_gigachat(project_context, tasks_payload)
+
+    ai_msg = AiMessage(
+        user_id=current_user.user_id,
+        project_id=project.project_id,
+        role="assistant",
+        content=res["message"],
+        action_type="dependencies"
+    )
+    db.add(ai_msg)
+    db.commit()
+    db.refresh(ai_msg)
+
+    return {"message_id": ai_msg.ai_message_id, **res}
 
 @app.post("/api/assistant/assign", tags=["AI Assistant"])
 def recommend_task_assignee(
@@ -746,16 +758,31 @@ def recommend_task_assignee(
             "wip_count": wip_count
         })
 
-
     result = recommend_assignee_with_gigachat(
         task_title=task.title,
         task_description=task.description or "",
         team_workload=team_workload
     )
+    msg_text = f"Рекомендуемый исполнитель (ID #{result['recommended_user_id']}): {result['reason']}"
+
+    ai_msg = AiMessage(
+        user_id=current_user.user_id,
+        project_id=task.project_id,
+        task_id=task.task_id,
+        role="assistant",
+        content=msg_text,
+        action_type="assignee"
+    )
+    db.add(ai_msg)
+    db.commit()
+    db.refresh(ai_msg)
+
     return {
+        "message_id": ai_msg.ai_message_id,
         "task_id": task.task_id,
         "recommended_user_id": result["recommended_user_id"],
-        "reason": result["reason"]
+        "reason": result["reason"],
+        "message": msg_text
     }
 
 @app.post("/api/assistant/risks", tags=["AI Assistant"])
@@ -803,4 +830,18 @@ def analyze_sprint_risks(
         "overdue_tasks": overdue_tasks,
         "overloaded_users": overloaded_users
     }
-    return monitor_risks_with_gigachat(metrics)
+    res = monitor_risks_with_gigachat(metrics)
+
+    ai_msg = AiMessage(
+        user_id=current_user.user_id,
+        project_id=pid,
+        role="assistant",
+        content=res["message"],
+        action_type="risk_alert"
+    )
+    db.add(ai_msg)
+    db.commit()
+    db.refresh(ai_msg)
+
+    return {"message_id": ai_msg.ai_message_id, **res}
+
