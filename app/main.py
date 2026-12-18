@@ -15,10 +15,12 @@ from app.models import User, Project, BoardColumn, Task, Comment, AiMessage
 from app.security import hash_password, verify_password, create_access_token, get_current_user
 from app.ai_service import (
     decompose_with_gigachat,
+    estimate_task_with_gigachat,
     analyze_dependencies_with_gigachat,
     recommend_assignee_with_gigachat,
     monitor_risks_with_gigachat,
 )
+
 
 
 
@@ -845,3 +847,47 @@ def analyze_sprint_risks(
 
     return {"message_id": ai_msg.ai_message_id, **res}
 
+class EstimateRequest(BaseModel):
+    task_id: int
+
+@app.post("/api/assistant/estimate", tags=["AI Assistant"])
+def estimate_task(
+    data: EstimateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    task = db.query(Task).filter(Task.task_id == data.task_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="Задача не найдена")
+
+    done_tasks = db.query(Task).filter(Task.project_id == task.project_id).all()
+    total_done_sp = sum((t.story_points or 0) for t in done_tasks if t.column and t.column.name == "done")
+    velocity = max(10, total_done_sp)
+
+    users = db.query(User).all()
+    members_str = ", ".join([f"{u.name} ({u.role})" for u in users])
+
+    res = estimate_task_with_gigachat(
+        task_title=task.title,
+        task_description=task.description or "",
+        team_velocity=velocity,
+        team_members=members_str
+    )
+
+    ai_msg = AiMessage(
+        user_id=current_user.user_id,
+        project_id=task.project_id,
+        task_id=task.task_id,
+        role="assistant",
+        content=res["message"],
+        action_type="estimate"
+    )
+    db.add(ai_msg)
+    db.commit()
+    db.refresh(ai_msg)
+
+    return {
+        "message_id": ai_msg.ai_message_id,
+        "task_id": task.task_id,
+        **res
+    }

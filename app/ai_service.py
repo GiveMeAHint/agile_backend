@@ -268,3 +268,64 @@ def monitor_risks_with_gigachat(metrics: dict) -> dict:
         if not overdue and not overloaded:
             lines.append("• Просроченных задач и перегрузов (WIP > 3) не выявлено.")
         return {"risks": [], "message": "\n".join(lines)}
+
+ESTIMATE_PROMPT_TEMPLATE = """Ты опытный Scrum-мастер, эксперт по оценке задач в Agile. Твоя задача - оценить сложность задачи.
+
+КОНТЕКСТ:
+Velocity команды: {team_velocity} SP за спринт.
+Состав команды: {team_members}
+
+ЗАДАЧА:
+Название: {task_title}
+Описание: {task_description}
+
+ПРАВИЛА:
+1. Оцени задачу по шкале Фибоначчи: 1, 2, 3, 5, 8, 13, 21 SP.
+2. Если задача больше 13 SP - предложи разбить её на части.
+3. Обоснуй оценку, опираясь на объём работы, неопределённость и риски.
+4. Отвечай только валидным JSON, без markdown-разметки (без ```json).
+
+ФОРМАТ ОТВЕТА (строго JSON):
+{{
+  "estimate_sp": 5,
+  "estimate_hours": 16,
+  "confidence": "High",
+  "reasoning": "Краткое обоснование оценки (1–2 предложения)"
+}}"""
+
+def estimate_task_with_gigachat(
+    task_title: str,
+    task_description: str,
+    team_velocity: int,
+    team_members: str
+) -> dict:
+    prompt_text = ESTIMATE_PROMPT_TEMPLATE.format(
+        team_velocity=team_velocity,
+        team_members=team_members or "Команда разработки",
+        task_title=task_title,
+        task_description=task_description or "Без описания"
+    )
+    try:
+        parsed = _call_gigachat_json(prompt_text)
+        sp = int(parsed.get("estimate_sp") or 3)
+        hours = int(parsed.get("estimate_hours") or sp * 4)
+        confidence = parsed.get("confidence") or "Medium"
+        reasoning = parsed.get("reasoning") or "Оценка рассчитана на основе описания задачи."
+        return {
+            "estimate_sp": sp,
+            "estimate_hours": hours,
+            "confidence": confidence,
+            "reasoning": reasoning,
+            "source": "gigachat",
+            "message": f"Рекомендуемая оценка: {sp} SP (~{hours} ч.). {reasoning}"
+        }
+    except Exception:
+        return {
+            "estimate_sp": 3,
+            "estimate_hours": 12,
+            "confidence": "Low",
+            "reasoning": "ИИ недоступен, выставлена базовая оценка 3 SP (Needs Manual Estimate).",
+            "source": "fallback",
+            "message": "ИИ недоступен, выставлена базовая оценка 3 SP (Needs Manual Estimate)."
+        }
+
