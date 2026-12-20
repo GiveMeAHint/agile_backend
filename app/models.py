@@ -13,6 +13,35 @@ class User(Base):
     avatar_url = Column(String, nullable=True)
     role = Column(String, default="member", nullable=False)
 
+class Role(Base):
+    __tablename__ = "roles"
+
+    role_id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, unique=True, index=True, nullable=False)
+    description = Column(String, nullable=True)
+
+class Permission(Base):
+    __tablename__ = "permissions"
+
+    permission_id = Column(Integer, primary_key=True, index=True)
+    code = Column(String, unique=True, index=True, nullable=False)
+    group_name = Column(String, nullable=False)
+
+class RolePermission(Base):
+    __tablename__ = "role_permissions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    role_id = Column(Integer, ForeignKey("roles.role_id"), nullable=False)
+    permission_id = Column(Integer, ForeignKey("permissions.permission_id"), nullable=False)
+
+class UserRole(Base):
+    __tablename__ = "user_roles"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.user_id"), nullable=False)
+    role_id = Column(Integer, ForeignKey("roles.role_id"), nullable=False)
+    project_id = Column(Integer, ForeignKey("projects.project_id"), nullable=True)
+
 class Project(Base):
     __tablename__ = "projects"
 

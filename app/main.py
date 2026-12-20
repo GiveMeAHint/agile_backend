@@ -12,7 +12,17 @@ from sqlalchemy.orm import Session
 
 from app.database import engine, Base, get_db, SessionLocal
 from app.models import User, Project, BoardColumn, Task, Comment, AiMessage
-from app.security import hash_password, verify_password, create_access_token, get_current_user
+from app.security import (
+    hash_password,
+    verify_password,
+    create_access_token,
+    get_current_user,
+    seed_rbac_data,
+    assign_role_to_user,
+    get_user_roles_and_permissions,
+    require_permission,
+)
+
 from app.ai_service import (
     decompose_with_gigachat,
     estimate_task_with_gigachat,
@@ -65,6 +75,8 @@ def _create_default_project_for_user(db: Session, user: User, name: str = "Agile
 def seed_test_data():
     db = SessionLocal()
     try:
+        seed_rbac_data(db)
+
         if db.query(Project).first():
             return
 
@@ -79,6 +91,9 @@ def seed_test_data():
             db.add(user)
             db.commit()
             db.refresh(user)
+
+        assign_role_to_user(db, user.user_id, "scrum_master")
+        assign_role_to_user(db, user.user_id, "admin")
 
         project, cols = _create_default_project_for_user(db, user, "Agile AI MVP", "Тестовый проект")
         col_todo, col_progress = cols[0], cols[1]
@@ -113,6 +128,7 @@ def seed_test_data():
         db.commit()
     finally:
         db.close()
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -344,6 +360,10 @@ def _create_task_in_db(db: Session, project_id: int, data: TaskCreateRequest, de
     return task
 
 # API авторизация
+class AssignUserRoleRequest(BaseModel):
+    role_name: str
+    project_id: Optional[int] = None
+
 @app.post("/api/auth/register", status_code=status.HTTP_201_CREATED, tags=["Auth"])
 def register(data: RegisterRequest, db: Session = Depends(get_db)):
     if db.query(User).filter(User.email == data.email).first():
@@ -360,6 +380,7 @@ def register(data: RegisterRequest, db: Session = Depends(get_db)):
     db.refresh(user)
 
     _create_default_project_for_user(db, user)
+    assign_role_to_user(db, user.user_id, "member")
 
     return {"user_id": user.user_id, "email": user.email, "name": user.name, "role": user.role}
 
@@ -373,14 +394,52 @@ def login(data: LoginRequest, db: Session = Depends(get_db)):
     return {"access_token": token, "token_type": "bearer"}
 
 @app.get("/api/users/me", tags=["Users"])
-def get_me(current_user: User = Depends(get_current_user)):
+def get_me(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    roles, permissions = get_user_roles_and_permissions(db, current_user)
     return {
         "id": current_user.user_id,
         "user_id": current_user.user_id,
         "email": current_user.email,
         "name": current_user.name,
-        "role": current_user.role
+        "role": current_user.role,
+        "roles": roles,
+        "permissions": permissions
     }
+
+@app.get("/api/users/me/permissions", tags=["Users"])
+def get_my_permissions(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    roles, permissions = get_user_roles_and_permissions(db, current_user)
+    return {
+        "user_id": current_user.user_id,
+        "roles": roles,
+        "permissions": permissions
+    }
+
+@app.post("/api/users/{user_id}/roles", tags=["Users"])
+def assign_role_endpoint(
+    user_id: int,
+    data: AssignUserRoleRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("roles.manage"))
+):
+    target_user = db.query(User).filter(User.user_id == user_id).first()
+    if not target_user:
+        raise HTTPException(status_code=404, detail="Пользователь не найден")
+
+    assign_role_to_user(db, target_user.user_id, data.role_name, data.project_id)
+    roles, permissions = get_user_roles_and_permissions(db, target_user)
+    return {
+        "user_id": target_user.user_id,
+        "roles": roles,
+        "permissions": permissions
+    }
+
 
 # API проекты
 @app.get("/api/projects", response_model=list[ProjectResponse], tags=["Projects"])
