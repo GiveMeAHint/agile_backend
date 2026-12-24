@@ -35,7 +35,7 @@ DECOMPOSE_PROMPT_TEMPLATE = """Ты опытный технический лид
       "title": "Название подзадачи",
       "description": "Краткое описание, что нужно сделать",
       "estimated_hours": 4,
-      "dependencies": []
+      "dependencies":
     }}
   ]
 }}"""
@@ -65,7 +65,7 @@ DEPENDENCIES_PROMPT_TEMPLATE = """Ты менеджер проектов, экс
       "risk_level": "High"
     }}
   ],
-  "critical_path":[],
+  "critical_path":,
   "recommendations": ["Что нужно сделать, чтобы снять блокеры"]
 }}"""
 
@@ -89,7 +89,6 @@ ASSIGN_PROMPT_TEMPLATE = """Ты опытный тимлид. Порекомен
   "reason": "У него меньше всего задач в работе"
 }}"""
 
-
 RISKS_PROMPT_TEMPLATE = """Ты опытный Scrum-мастер. Проанализируй риски спринта.
 
 МЕТРИКИ КОМАНДЫ (просроченные задачи и перегрузы WIP > 3):
@@ -111,6 +110,38 @@ RISKS_PROMPT_TEMPLATE = """Ты опытный Scrum-мастер. Проана�
   ]
 }}"""
 
+ESTIMATE_PROMPT_TEMPLATE = """Ты опытный Scrum-мастер, эксперт по оценке задач в Agile. Твоя задача - оценить сложность задачи.
+
+КОНТЕКСТ:
+Velocity команды: {team_velocity} SP за спринт.
+Состав команды: {team_members}
+
+ЗАДАЧА:
+Название: {task_title}
+Описание: {task_description}
+
+ПРАВИЛА:
+1. Оцени задачу по шкале Фибоначчи: 1, 2, 3, 5, 8, 13, 21 SP.
+2. Если задача больше 13 SP - предложи разбить её на части.
+3. Обоснуй оценку, опираясь на объём работы, неопределённость и риски.
+4. Отвечай только валидным JSON, без markdown-разметки (без ```json).
+
+ФОРМАТ ОТВЕТА (строго JSON):
+{{
+  "estimate_sp": 5,
+  "estimate_hours": 16,
+  "confidence": "High",
+  "reasoning": "Краткое обоснование оценки (1–2 предложения)"
+}}"""
+
+def _extract_int(val, default: int) -> int:
+    if val is None:
+        return default
+    if isinstance(val, (int, float)):
+        return int(val)
+    match = re.search(r"\d+", str(val))
+    return int(match.group(0)) if match else default
+
 def _call_gigachat_json(prompt_text: str) -> dict:
     if not GIGACHAT_CREDENTIALS:
         raise RuntimeError("Не задан GIGACHAT_CREDENTIALS в файле .env")
@@ -130,11 +161,20 @@ def _call_gigachat_json(prompt_text: str) -> dict:
         raw_content = response.choices[0].message.content.strip()
 
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_content, flags=re.IGNORECASE).strip()
-    json_match = re.search(r"\{.*\}", cleaned, re.DOTALL)
-    if not json_match:
-        raise ValueError(f"GigaChat вернул невалидный JSON: {raw_content}")
+    cleaned = cleaned.replace("“", '"').replace("”", '"')
+    start_idx = cleaned.find("{")
+    if start_idx == -1:
+        print("AI RAW CONTENT (NO JSON):", raw_content)
+        raise ValueError("GigaChat вернул ответ без JSON-объекта")
 
-    return json.loads(json_match.group(0))
+    try:
+        parsed, _ = json.JSONDecoder().raw_decode(cleaned[start_idx:])
+        return parsed
+    except Exception as exc:
+        print("AI JSON PARSE ERROR:", repr(exc))
+        print("AI RAW CONTENT:", raw_content)
+        raise
+
 def decompose_with_gigachat(
     project_context: str,
     task_title: str,
@@ -152,7 +192,7 @@ def decompose_with_gigachat(
 
     subtasks_for_front = []
     for item in raw_subtasks:
-        hours = int(item.get("estimated_hours") or 4)
+        hours = _extract_int(item.get("estimated_hours"), 4)
         sp = max(1, round(hours / 4))
         subtasks_for_front.append({
             "title": str(item.get("title", "Подзадача")),
@@ -207,15 +247,14 @@ def analyze_dependencies_with_gigachat(project_context: str, tasks_data: list[di
             "recommendations": recs,
             "message": "\n".join(lines)
         }
-    except Exception:
+    except Exception as e:
+        print("AI ERROR (dependencies):", repr(e))
         return {
             "dependencies": [],
             "critical_path": [],
             "recommendations": ["Проверьте вручную задачи без движения."],
             "message": "Не удалось проанализировать зависимости через GigaChat, проверьте вручную задачи без движения."
         }
-
-
 
 def recommend_assignee_with_gigachat(task_title: str, task_description: str, team_workload: list[dict]) -> dict:
     if not team_workload:
@@ -229,18 +268,18 @@ def recommend_assignee_with_gigachat(task_title: str, task_description: str, tea
     try:
         parsed = _call_gigachat_json(prompt_text)
         rec_id = parsed.get("recommended_user_id")
-        reason = parsed.get("reason") or "Оптимальное сочетание навыков и текущей загрузки."
+        reason = parsed.get("reason") or "Оптимальное сочетание роли и текущей загрузки."
         return {
-            "recommended_user_id": int(rec_id) if rec_id is not None else team_workload[0]["user_id"],
+            "recommended_user_id": _extract_int(rec_id, team_workload[0]["user_id"]),
             "reason": reason
         }
-    except Exception:
+    except Exception as e:
+        print("AI ERROR (assign):", repr(e))
         least_busy = sorted(team_workload, key=lambda u: u["wip_count"])[0]
         return {
             "recommended_user_id": least_busy["user_id"],
             "reason": f"ИИ недоступен, но меньше всего задач в работе ({least_busy['wip_count']}) у {least_busy['name']}."
         }
-
 
 def monitor_risks_with_gigachat(metrics: dict) -> dict:
     prompt_text = RISKS_PROMPT_TEMPLATE.format(
@@ -257,7 +296,8 @@ def monitor_risks_with_gigachat(metrics: dict) -> dict:
                 lines.append(f"{idx}. [{r.get('severity', 'Medium')}] {r.get('description')} -> План: {r.get('action')}")
             msg = "\n".join(lines)
         return {"risks": risks, "message": msg}
-    except Exception:
+    except Exception as e:
+        print("AI ERROR (risks):", repr(e))
         overdue = metrics.get("overdue_tasks", [])
         overloaded = metrics.get("overloaded_users", [])
         lines = ["Автоматический отчет по рискам спринта:"]
@@ -268,30 +308,6 @@ def monitor_risks_with_gigachat(metrics: dict) -> dict:
         if not overdue and not overloaded:
             lines.append("• Просроченных задач и перегрузов (WIP > 3) не выявлено.")
         return {"risks": [], "message": "\n".join(lines)}
-
-ESTIMATE_PROMPT_TEMPLATE = """Ты опытный Scrum-мастер, эксперт по оценке задач в Agile. Твоя задача - оценить сложность задачи.
-
-КОНТЕКСТ:
-Velocity команды: {team_velocity} SP за спринт.
-Состав команды: {team_members}
-
-ЗАДАЧА:
-Название: {task_title}
-Описание: {task_description}
-
-ПРАВИЛА:
-1. Оцени задачу по шкале Фибоначчи: 1, 2, 3, 5, 8, 13, 21 SP.
-2. Если задача больше 13 SP - предложи разбить её на части.
-3. Обоснуй оценку, опираясь на объём работы, неопределённость и риски.
-4. Отвечай только валидным JSON, без markdown-разметки (без ```json).
-
-ФОРМАТ ОТВЕТА (строго JSON):
-{{
-  "estimate_sp": 5,
-  "estimate_hours": 16,
-  "confidence": "High",
-  "reasoning": "Краткое обоснование оценки (1–2 предложения)"
-}}"""
 
 def estimate_task_with_gigachat(
     task_title: str,
@@ -307,8 +323,8 @@ def estimate_task_with_gigachat(
     )
     try:
         parsed = _call_gigachat_json(prompt_text)
-        sp = int(parsed.get("estimate_sp") or 3)
-        hours = int(parsed.get("estimate_hours") or sp * 4)
+        sp = _extract_int(parsed.get("estimate_sp"), 3)
+        hours = _extract_int(parsed.get("estimate_hours"), sp * 4)
         confidence = parsed.get("confidence") or "Medium"
         reasoning = parsed.get("reasoning") or "Оценка рассчитана на основе описания задачи."
         return {
@@ -319,7 +335,8 @@ def estimate_task_with_gigachat(
             "source": "gigachat",
             "message": f"Рекомендуемая оценка: {sp} SP (~{hours} ч.). {reasoning}"
         }
-    except Exception:
+    except Exception as e:
+        print("AI ERROR (estimate):", repr(e))
         return {
             "estimate_sp": 3,
             "estimate_hours": 12,
@@ -328,4 +345,3 @@ def estimate_task_with_gigachat(
             "source": "fallback",
             "message": "ИИ недоступен, выставлена базовая оценка 3 SP (Needs Manual Estimate)."
         }
-

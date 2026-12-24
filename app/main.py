@@ -192,6 +192,9 @@ class TaskCreateRequest(BaseModel):
     assignee: Optional[str] = "АК"
     sprint_id: Optional[int] = 1
     project_id: Optional[int] = None
+    labels: Optional[str] = None
+    position: Optional[int] = None
+
 
 class TaskUpdateRequest(BaseModel):
     title: Optional[str] = None
@@ -207,6 +210,9 @@ class TaskUpdateRequest(BaseModel):
     assignee_id: Optional[int] = None
     assignee: Optional[str] = None
     sprint_id: Optional[int] = None
+    labels: Optional[str] = None
+    position: Optional[int] = None
+
 
 class TaskBulkCreateRequest(BaseModel):
     tasks: list[TaskCreateRequest]
@@ -243,6 +249,9 @@ class TaskResponse(BaseModel):
     sprint_id: int
     sprintId: int
     comments: list[CommentResponse] = []
+    labels: Optional[str] = None
+    position: int = 0
+
 
 class TimelineTaskResponse(BaseModel):
     task_id: int
@@ -271,7 +280,8 @@ def _format_project(project: Project, db: Session) -> ProjectResponse:
         isFavorite=project.is_favorite,
         createdAt=project.created_at,
         taskCount=tasks_count,
-        memberCount=1
+        memberCount=db.query(User).count()
+
     )
 
 def _format_comment(comment: Comment) -> CommentResponse:
@@ -306,7 +316,10 @@ def _format_task(task: Task) -> TaskResponse:
         assignee=task.assignee or "АК",
         sprint_id=sprint,
         sprintId=sprint,
-        comments=[_format_comment(c) for c in task.comments]
+        comments=[_format_comment(c) for c in task.comments],
+        labels=task.labels,
+        position=task.position or 0,
+
     )
 
 def _get_or_create_column(db: Session, project_id: int, status_name: str) -> BoardColumn:
@@ -352,7 +365,10 @@ def _create_task_in_db(db: Session, project_id: int, data: TaskCreateRequest, de
         due_date=resolved_due,
         user_id=resolved_user,
         assignee=data.assignee or "АК",
-        sprint_id=data.sprint_id or 1
+        sprint_id=data.sprint_id or 1,
+        labels=data.labels,
+        position=data.position if data.position is not None else 0,
+
     )
     db.add(task)
     db.commit()
@@ -484,6 +500,63 @@ def create_project(
     db.commit()
 
     return _format_project(project, db)
+class ProjectUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    isFavorite: Optional[bool] = None
+
+@app.patch("/api/projects/{project_id}", response_model=ProjectResponse, tags=["Projects"])
+def update_project(
+    project_id: int,
+    data: ProjectUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    project = db.query(Project).filter(Project.project_id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Проект не найден")
+
+    if data.name is not None:
+        clean_name = data.name.strip()
+        if not clean_name:
+            raise HTTPException(status_code=400, detail="Название проекта не может быть пустым")
+        project.name = clean_name
+    if data.description is not None:
+        project.description = data.description.strip()
+    if data.isFavorite is not None:
+        project.is_favorite = data.isFavorite
+
+    db.commit()
+    db.refresh(project)
+    return _format_project(project, db)
+
+@app.get("/api/projects/{project_id}/members", tags=["Projects"])
+def get_project_members(
+    project_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    project = db.query(Project).filter(Project.project_id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Проект не найден")
+
+    users = db.query(User).all()
+    result = []
+    for u in users:
+        roles, _ = get_user_roles_and_permissions(db, u)
+        initials = "".join([part[0].upper() for part in u.name.split()[:2]]) or "АК"
+        result.append({
+            "id": u.user_id,
+            "user_id": u.user_id,
+            "name": u.name,
+            "email": u.email,
+            "role": u.role,
+            "roles": roles,
+            "initials": initials,
+            "avatar_url": u.avatar_url
+        })
+    return result
+
 # API задачи, комментарии и доска
 @app.get("/api/projects/{project_id}/tasks", response_model=list[TaskResponse], tags=["Tasks"])
 def get_project_tasks(
@@ -577,6 +650,11 @@ def update_task(
         task.assignee = data.assignee
     if data.sprint_id is not None:
         task.sprint_id = data.sprint_id
+    if data.labels is not None:
+        task.labels = data.labels
+    if data.position is not None:
+        task.position = data.position
+
 
     db.commit()
     db.refresh(task)
