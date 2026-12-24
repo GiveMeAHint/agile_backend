@@ -50,7 +50,7 @@ uvicorn app.main:app --reload --log-level warning
 
 ## Основные разделы API
 
-В разделе авторизации и пользователей (/api/auth/register, /api/auth/login, /api/users/me, /api/users/me/permissions, /api/users/{user_id}/roles) реализованы регистрация, вход по JWT, просмотр прав и назначение ролей. Управление проектами идет через /api/projects.
+В разделе авторизации и пользователей (/api/auth/register, /api/auth/login, /api/users/me, /api/users/me/permissions, /api/users/{user_id}/roles) реализованы регистрация, вход по JWT, просмотр прав и назначение ролей. Управление проектами и участниками идет через /api/projects, /api/projects/{project_id} и /api/projects/{project_id}/members.
 
 Для работы с задачами и доской используются /api/tasks, /api/projects/{project_id}/tasks, /api/tasks/{task_id}, /api/tasks/bulk и /api/tasks/{task_id}/comments, там находятся создание, массовое добавление, частичное обновление задач и комментарии. Для диаграммы Ганта и календаря данные отдает /api/projects/{project_id}/timeline.
 
